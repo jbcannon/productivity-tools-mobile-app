@@ -5,6 +5,7 @@
 const LISTS = { daily: 'Daily', focal: 'Focal', incubator: 'Incubator' };
 const LAT = 31.32, LON = -84.33;          // Newton, GA
 const HOT = 100, DANGER = 103, COLD = 32; // degrees F
+const HOLD_MS = 6000;                     // how long a check-off can be undone before it is sent
 const store = {
   get(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } },
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)); },
@@ -14,18 +15,22 @@ let snapshot = store.get('snapshot', null);
 let weather = store.get('weather', null);
 let outbox = store.get('outbox', []);     // requests made here, kept until the PC confirms them
 let filter = store.get('filter', 'All');
+let paperView = 'new';
 let target = 'daily';
 let showLater = false;
+let openRow = null;                       // the task or paper currently expanded
+let pcSeen = null;
 let lastError = '';
 let flushing = false;
+const form = { day: 0, hours: 1, project: null, other: '', note: '', goal: true, extra: false, words: '', slides: '', code: '' };
 
 // ---------------------------------------------------------------- page building
 // Text always goes in as text, never as HTML.
 function el(tag, props = {}, ...kids) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (k === 'onclick' || k === 'onsubmit') node[k] = v;
-    else if (v !== undefined && v !== null) node.setAttribute(k, v);
+    if (k.startsWith('on')) node[k] = v;
+    else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? '' : v);
   }
   node.append(...kids.filter(k => k !== null && k !== undefined && k !== false));
   return node;
@@ -41,6 +46,11 @@ function arrow(from, deg) {
   return svg('svg', { viewBox: '-7 -4 62 62', class: 'arrow', role: 'img', 'aria-label': `Wind from ${from}` },
     svg('path', { d: 'M24 0 L48 46 L24 37 L0 46 Z', transform: `rotate(${(deg + 180) % 360} 24 27)` }),
     svg('text', { x: 24, y: 32, 'text-anchor': 'middle' }, from));
+}
+// Only ordinary web links become links.
+function link(url, props, ...kids) {
+  return /^https?:\/\//i.test(url || '') ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', ...props }, ...kids)
+    : el('span', props, ...kids);
 }
 
 // ---------------------------------------------------------------- GitHub
@@ -63,18 +73,20 @@ async function gh(method, path, body, raw) {
 const b64 = text => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
 async function loadSnapshot() {
-  const res = await gh('GET', 'snapshot.json', null, true);
+  const [res, alive] = await Promise.all([gh('GET', 'snapshot.json', null, true), gh('GET', 'alive.json', null, true)]);
   if (res.status === 404) throw new Error('Nothing from the PC yet. Open Compass there once.');
   if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
   snapshot = await res.json();
   store.set('snapshot', snapshot);
+  const beat = alive.ok ? (await alive.json()).at : null;
+  pcSeen = beat && beat > snapshot.generatedAt ? beat : snapshot.generatedAt;
   // Anything the PC has confirmed can leave the outbox.
   const applied = new Map((snapshot.applied || []).map(a => [a.id, a]));
   const skipped = outbox.filter(q => applied.get(q.id)?.status === 'skipped');
   outbox = outbox.filter(q => !applied.has(q.id));
   store.set('outbox', outbox);
   if (skipped.length) {
-    alert('Compass could not add:\n' + skipped.map(q => `• ${q.text} (${applied.get(q.id).note || 'skipped'})`).join('\n'));
+    alert('Compass could not do this:\n' + skipped.map(q => `• ${q.label} (${applied.get(q.id).note || 'skipped'})`).join('\n'));
   }
 }
 
@@ -82,8 +94,9 @@ async function flushOutbox() {
   if (flushing) return;
   flushing = true;
   try {
-    for (const q of outbox.filter(q => !q.sent)) {
-      const { sent, ...request } = q;
+    for (const q of [...outbox]) {
+      if (q.sent || Date.now() < (q.holdUntil || 0) || !outbox.includes(q)) continue;
+      const { sent, holdUntil, label, ...request } = q;
       const res = await gh('PUT', `inbox/${q.id}.json`, { message: 'Phone request', content: b64(JSON.stringify(request)) });
       // 422 means this request is already there, which is fine.
       if (!res.ok && res.status !== 422) throw new Error(`GitHub answered ${res.status}.`);
@@ -107,12 +120,35 @@ async function sync() {
   render();
 }
 
-function addTodo(text) {
+// Queue a request. `hold` leaves time to undo before it is sent.
+function send(type, fields, label, hold = false) {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  outbox.push({ id, type: 'add_todo', list: target, text, created: new Date().toISOString() });
+  outbox.push({ id, type, ...fields, label, created: new Date().toISOString(), holdUntil: hold ? Date.now() + HOLD_MS : 0 });
   store.set('outbox', outbox);
+  if (hold) setTimeout(() => { sync(); render(); }, HOLD_MS + 100);
   render();
   sync();
+}
+
+function cancel(q) {
+  outbox = outbox.filter(x => x !== q);
+  store.set('outbox', outbox);
+  render();
+}
+
+const pending = (type, match = {}) =>
+  outbox.find(q => q.type === type && Object.entries(match).every(([k, v]) => q[k] === v));
+
+// What to show under something with a request in flight.
+function progress(q) {
+  if (Date.now() < (q.holdUntil || 0)) {
+    return el('button', { type: 'button', class: 'undo', onclick: e => { e.stopPropagation(); cancel(q); } }, 'Undo');
+  }
+  return el('div', { class: 'waiting' }, q.sent ? 'waiting for PC' : 'not sent yet');
+}
+
+function checkbox(q, label, check) {
+  return el('input', { type: 'checkbox', class: 'check', checked: !!q, disabled: !!q, 'aria-label': `Done: ${label}`, onchange: check });
 }
 
 // ---------------------------------------------------------------- weather
@@ -154,11 +190,11 @@ function buildWeather(data) {
     hi = Math.round(hi); chill = Math.round(chill);   // flag the number that is shown
     const kind = hi >= DANGER ? 'hot-d' : hi >= HOT ? 'hot' : chill <= COLD ? 'cold' : '';
     let feel = 'Comfortable';
-    if (kind === 'hot-d') feel = `DANGER · Heat index ${Math.round(hi)}°`;
-    else if (kind === 'hot') feel = `HOT · Heat index ${Math.round(hi)}°`;
-    else if (kind === 'cold') feel = `COLD · ${chilled ? 'Wind chill' : 'Low'} ${Math.round(chill)}°`;
-    else if (hi >= 80) feel = `Heat index ${Math.round(hi)}°`;
-    else if (chill <= 50) feel = `${chilled ? 'Wind chill' : 'Morning low'} ${Math.round(chill)}°`;
+    if (kind === 'hot-d') feel = `DANGER · Heat index ${hi}°`;
+    else if (kind === 'hot') feel = `HOT · Heat index ${hi}°`;
+    else if (kind === 'cold') feel = `COLD · ${chilled ? 'Wind chill' : 'Low'} ${chill}°`;
+    else if (hi >= 80) feel = `Heat index ${hi}°`;
+    else if (chill <= 50) feel = `${chilled ? 'Wind chill' : 'Morning low'} ${chill}°`;
     const dir = (Math.atan2(u, v) * 180 / Math.PI + 360) % 360;
     const avg = n ? speed / n : 0;
     const shifting = speed > 0 && Math.hypot(u, v) / speed < 0.5;
@@ -189,12 +225,20 @@ async function loadWeather() {
   } catch { /* keep the last forecast */ }
 }
 
+// ---------------------------------------------------------------- dates
 const asDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+const isoDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const weekday = iso => asDate(iso).toLocaleDateString(undefined, { weekday: 'short' });
 const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+const daysFromToday = n => { const d = today(); d.setDate(d.getDate() + n); return d; };
+const nice = iso => {
+  const fmt = { weekday: 'short', month: 'short', day: 'numeric' };
+  if (asDate(iso).getFullYear() !== today().getFullYear()) fmt.year = 'numeric';
+  return asDate(iso).toLocaleDateString(undefined, fmt);
+};
 const forecast = () => (weather?.days || []).filter(d => asDate(d.date) >= today());
 
-// ---------------------------------------------------------------- screens
+// ---------------------------------------------------------------- shared pieces
 function weatherStrip() {
   const days = forecast();
   if (!days.length) return null;
@@ -202,6 +246,190 @@ function weatherStrip() {
     ...days.map(d => el('span', { class: d.kind },
       el('b', {}, weekday(d.date)), el('strong', {}, `${d.high}°`),
       d.wind && !d.wind.calm ? arrow(d.wind.from, d.wind.deg) : el('small', {}, 'calm'))));
+}
+
+function pills(options, current, choose, extra = '') {
+  return el('div', { class: `pills ${extra}` }, ...options.map(([value, label]) =>
+    el('button', { type: 'button', 'aria-pressed': String(value === current), onclick: () => { choose(value); render(); } }, label)));
+}
+
+// One checkable line of a To Do list.
+function todoRow(list, text, parent = '', sub = false) {
+  const q = pending('complete_todo', { list, text, parent });
+  return el('div', { class: `row line ${sub ? 'sub' : ''}` },
+    checkbox(q, text, () => send('complete_todo', { list, text, parent }, text, true)),
+    el('div', { class: `body ${q ? 'struck' : ''}` }, text),
+    q ? progress(q) : null);
+}
+const waitingAdds = list => outbox.filter(q => q.type === 'add_todo' && q.list === list)
+  .map(q => el('div', { class: 'row line' }, el('div', { class: 'body' }, q.text), progress(q)));
+
+const empty = text => el('div', { class: 'row empty' }, text);
+
+// ---------------------------------------------------------------- screens
+function taskRow(t) {
+  const ref = { c: t.c, n: t.n, d: t.d };
+  const key = `task|${t.c}|${t.n}|${t.d}`;
+  const done = pending('complete_task', ref);
+  const moved = pending('move_task', ref);
+  const open = openRow === key;
+  const move = to => { openRow = null; send('move_task', { ...ref, to }, t.n); };
+  const picker = el('input', { type: 'date', value: t.d, 'aria-label': 'New date' });
+  return el('div', { class: 'row' },
+    el('div', { class: 'line' },
+      checkbox(done, t.n, () => send('complete_task', ref, t.n, true)),
+      el('button', { type: 'button', class: 'body plain', 'aria-expanded': String(open), onclick: () => { openRow = open ? null : key; render(); } },
+        el('span', { class: done ? 'struck' : '' }, t.n),
+        el('span', { class: 'meta' }, `${t.c} · ${nice(t.d)}${moved ? ` → ${nice(moved.to)}` : ''}`)),
+      done ? progress(done) : moved ? progress(moved) : null),
+    open && !done && !moved ? el('div', { class: 'detail' },
+      t.x ? el('div', { class: 'meta' }, t.x) : null,
+      el('div', { class: 'moves' },
+        el('button', { type: 'button', onclick: () => { const d = asDate(t.d) < today() ? today() : asDate(t.d); d.setDate(d.getDate() + 7); move(isoDate(d)); } }, '+1 week'),
+        picker,
+        el('button', { type: 'button', onclick: () => { if (picker.value && picker.value !== t.d) move(picker.value); } }, 'Move'))) : null);
+}
+
+function tasksScreen() {
+  const out = [weatherStrip()];
+  if (!snapshot) return out;
+  const daily = snapshot.lists.daily || [];
+  if (daily.length || pending('add_todo', { list: 'daily' })) {
+    out.push(el('h2', {}, 'Daily to-do'), el('div', { class: 'card' },
+      ...daily.map(it => todoRow('daily', it.t)), ...waitingAdds('daily')));
+  }
+  out.push(pills([['All', 'All'], ['Work', 'Work'], ['Personal', 'Personal']], filter,
+    v => { filter = v; store.set('filter', v); }));
+  const tasks = snapshot.tasks.filter(t => filter === 'All' || (filter === 'Personal') === t.p);
+  const groups = [
+    ['Overdue', 'overdue', tasks.filter(t => asDate(t.d) < today())],
+    ['Next 7 days', '', tasks.filter(t => asDate(t.d) >= today() && asDate(t.d) < daysFromToday(7))],
+    ['Next 30 days', '', tasks.filter(t => asDate(t.d) >= daysFromToday(7) && asDate(t.d) < daysFromToday(30))],
+  ];
+  const later = tasks.filter(t => asDate(t.d) >= daysFromToday(30));
+  if (showLater) groups.push(['Later', '', later]);
+  for (const [label, cls, rows] of groups) {
+    if (rows.length) out.push(el('h2', { class: cls }, label), el('div', { class: 'card' }, ...rows.map(taskRow)));
+  }
+  if (!showLater && later.length) {
+    out.push(el('button', { type: 'button', class: 'more', onclick: () => { showLater = true; render(); } },
+      `Show ${later.length} later tasks`));
+  }
+  return out;
+}
+
+function todoScreen() {
+  const input = el('input', { type: 'text', id: 'newtodo', placeholder: 'Add a todo', 'aria-label': 'New todo', maxlength: '500', autocomplete: 'off' });
+  const addForm = el('form', {
+    class: 'addrow',
+    onsubmit: e => { e.preventDefault(); const text = input.value.trim().replace(/\s+/g, ' '); if (text) { input.value = ''; send('add_todo', { list: target, text }, text); } },
+  }, input, el('button', { type: 'submit', class: 'primary' }, 'Add'));
+  const out = [el('div', { class: 'box' }, addForm, pills(Object.entries(LISTS), target, v => { target = v; }))];
+  for (const [key, label] of Object.entries(LISTS)) {
+    const rows = [];
+    for (const it of snapshot?.lists[key] || []) {
+      if (it.s.length) rows.push(el('div', { class: 'row project' }, it.t), ...it.s.map(s => todoRow(key, s, it.t, true)));
+      else rows.push(todoRow(key, it.t));
+    }
+    rows.push(...waitingAdds(key));
+    out.push(el('h2', {}, label), el('div', { class: 'card' }, ...(rows.length ? rows : [empty('Nothing here.')])));
+  }
+  return out;
+}
+
+function logScreen() {
+  const log = snapshot?.log;
+  if (!log) return [el('p', { class: 'empty' }, 'Waiting for the PC to send your log.')];
+  const monday = daysFromToday(-((today().getDay() + 6) % 7));
+  const waiting = outbox.filter(q => q.type === 'add_log');
+  const all = [...log.entries, ...waiting.map(q => ({ d: q.date, h: q.hours, p: q.project, x: q.description, g: q.goal, q }))];
+  const week = all.filter(e => asDate(e.d) >= monday);
+  const hours = week.reduce((sum, e) => sum + (parseFloat(e.h) || 0), 0);
+  const project = form.project ?? log.projects[0] ?? 'Other';
+
+  const field = (name, props) => el('input', { id: `log-${name}`, value: form[name], oninput: e => { form[name] = e.target.value; }, ...props });
+  const step = by => () => { form.hours = Math.min(12, Math.max(0.5, form.hours + by)); render(); };
+  const save = () => {
+    const name = project === 'Other' ? form.other.trim() : project;
+    send('add_log', {
+      date: isoDate(daysFromToday(-form.day)), hours: String(form.hours), project: name, description: form.note.trim(),
+      goal: form.goal, words: form.words, slides: form.slides, code: form.code,
+    }, `${name || 'Writing'} ${form.hours} h`);
+    Object.assign(form, { note: '', other: '', words: '', slides: '', code: '', hours: 1 });
+    render();
+  };
+
+  return [
+    el('p', { class: 'hint' }, `This week: ${hours} h over ${new Set(week.map(e => e.d)).size} day(s)`),
+    el('div', { class: 'box stack' },
+      pills([[0, 'Today'], [1, 'Yesterday']], form.day, v => { form.day = v; }),
+      el('div', { class: 'stepper' }, el('b', {}, 'Hours'),
+        el('button', { type: 'button', 'aria-label': 'Fewer hours', onclick: step(-0.5) }, '−'),
+        el('strong', {}, String(form.hours)),
+        el('button', { type: 'button', 'aria-label': 'More hours', onclick: step(0.5) }, '+')),
+      pills([...log.projects, 'Other'].map(p => [p, p]), project, v => { form.project = v; }, 'wrap'),
+      project === 'Other' ? field('other', { placeholder: 'Project name', 'aria-label': 'Project name', maxlength: '60' }) : null,
+      field('note', { placeholder: 'What did you work on?', 'aria-label': 'What did you work on', maxlength: '300' }),
+      el('button', { type: 'button', class: form.goal ? 'goal on' : 'goal', 'aria-pressed': String(form.goal), onclick: () => { form.goal = !form.goal; render(); } },
+        form.goal ? '✓ Goal met' : 'Goal not met'),
+      el('button', { type: 'button', class: 'link', onclick: () => { form.extra = !form.extra; render(); } },
+        form.extra ? 'Hide words, slides and code' : 'Add words, slides or code'),
+      form.extra ? el('div', { class: 'three' }, ...['words', 'slides', 'code'].map(n =>
+        field(n, { type: 'number', inputmode: 'numeric', min: '0', placeholder: n[0].toUpperCase() + n.slice(1), 'aria-label': n }))) : null,
+      el('button', { type: 'button', class: 'primary', onclick: save }, 'Save entry')),
+    el('h2', {}, 'Recent'),
+    el('div', { class: 'card' }, ...(all.length ? all.sort((a, b) => b.d.localeCompare(a.d)).slice(0, 10).map(e =>
+      el('div', { class: 'row line' },
+        el('div', { class: 'body' }, el('div', {}, `${e.p || 'No project'} · ${e.h || '?'} h`),
+          el('div', { class: 'meta' }, [nice(e.d), e.x, e.g ? 'goal met' : ''].filter(Boolean).join(' · '))),
+        e.q ? progress(e.q) : null)) : [empty('No entries yet.')])),
+  ];
+}
+
+const byline = p => [p.a, p.y, p.j].filter(Boolean).join(' · ');
+
+function suggestionCard(p) {
+  const added = pending('queue_paper', { paper: p.id });
+  const gone = pending('dismiss_paper', { paper: p.id });
+  const q = added || gone;
+  return el('article', { class: 'box stack' },
+    el('div', { class: 'meta' }, byline(p)),
+    link(p.l, { class: 'ptitle' }, `${p.t} ↗`),
+    p.summary ? el('div', { class: 'summary' }, p.summary) : null,
+    p.why ? el('div', { class: 'why' }, p.why) : null,
+    q ? el('div', { class: 'line' }, el('div', { class: 'body' }, added ? 'Adding to your queue' : 'Dismissed'), progress(q))
+      : el('div', { class: 'two' },
+        el('button', { type: 'button', class: 'green', onclick: () => send('queue_paper', { paper: p.id }, p.t) }, '+ Queue'),
+        el('button', { type: 'button', onclick: () => send('dismiss_paper', { paper: p.id }, p.t, true) }, 'Not for me')));
+}
+
+function queueRow(p) {
+  const key = `paper|${p.k}`;
+  const q = pending('read_paper', { key: p.k });
+  const open = openRow === key;
+  return el('div', { class: 'row' },
+    el('div', { class: 'line' },
+      el('button', { type: 'button', class: 'body plain', 'aria-expanded': String(open), onclick: () => { openRow = open ? null : key; render(); } },
+        el('span', { class: q ? 'struck' : '' }, p.t), el('span', { class: 'meta' }, byline(p))),
+      q ? progress(q) : link(p.l, { class: 'openbtn' }, 'Open ↗')),
+    open ? el('div', { class: 'detail' },
+      el('div', { class: 'summary' }, p.abstract || 'No abstract saved.'),
+      p.notes ? el('div', { class: 'why' }, `Notes: ${p.notes}`) : null,
+      p.hasNotes ? el('div', { class: 'meta' }, 'Has notes, so finish it on the PC to send them to Zotero.')
+        : !q ? el('button', { type: 'button', onclick: () => { openRow = null; send('read_paper', { key: p.k }, p.t, true); } }, 'Mark as read') : null) : null);
+}
+
+function papersScreen() {
+  const data = snapshot?.papers;
+  if (!data) return [el('p', { class: 'empty' }, 'Waiting for the PC to send your papers.')];
+  const count = data.queue.reduce((n, g) => n + g.items.length, 0);
+  const out = [pills([['new', `Suggestions (${data.suggestions.length})`], ['queue', `My queue (${count})`]], paperView, v => { paperView = v; })];
+  if (paperView === 'new') {
+    out.push(...(data.suggestions.length ? data.suggestions.map(suggestionCard) : [el('p', { class: 'empty' }, 'No suggestions right now.')]));
+  } else {
+    for (const g of data.queue) out.push(el('h2', {}, g.name), el('div', { class: 'card' }, ...g.items.map(queueRow)));
+  }
+  return out;
 }
 
 function weatherScreen() {
@@ -217,65 +445,6 @@ function weatherScreen() {
         !d.wind ? '' : d.wind.calm ? 'calm' : `${d.wind.mph} mph${d.wind.shifting ? ' · shifting' : ''}`))),
     el('p', { class: 'hint' }, 'The triangle points where the wind is going, which is where your scent drifts. The letters inside say where it comes from. North is up.'),
   ];
-}
-
-function pills(options, current, choose) {
-  return el('div', { class: 'pills' }, ...options.map(([value, label]) =>
-    el('button', { type: 'button', 'aria-pressed': String(value === current), onclick: () => { choose(value); render(); } }, label)));
-}
-
-function tasksScreen() {
-  const out = [weatherStrip(), pills([['All', 'All'], ['Work', 'Work'], ['Personal', 'Personal']], filter,
-    v => { filter = v; store.set('filter', v); })];
-  if (!snapshot) return out;
-  const tasks = snapshot.tasks.filter(t => filter === 'All' || (filter === 'Personal') === t.p);
-  const day = n => { const d = today(); d.setDate(d.getDate() + n); return d; };
-  const groups = [
-    ['Overdue', 'overdue', tasks.filter(t => asDate(t.d) < day(0))],
-    ['Next 7 days', '', tasks.filter(t => asDate(t.d) >= day(0) && asDate(t.d) < day(7))],
-    ['Next 30 days', '', tasks.filter(t => asDate(t.d) >= day(7) && asDate(t.d) < day(30))],
-  ];
-  const later = tasks.filter(t => asDate(t.d) >= day(30));
-  if (showLater) groups.push(['Later', '', later]);
-  for (const [label, cls, rows] of groups) {
-    if (!rows.length) continue;
-    out.push(el('h2', { class: cls }, label), el('div', { class: 'card' }, ...rows.map(t => {
-      const fmt = { weekday: 'short', month: 'short', day: 'numeric' };
-      if (asDate(t.d).getFullYear() !== today().getFullYear()) fmt.year = 'numeric';
-      return el('div', { class: 'row' }, el('div', {}, t.n),
-        el('div', { class: 'meta' }, `${t.c} · ${asDate(t.d).toLocaleDateString(undefined, fmt)}`));
-    })));
-  }
-  if (!showLater && later.length) {
-    out.push(el('button', { type: 'button', class: 'more', onclick: () => { showLater = true; render(); } },
-      `Show ${later.length} later tasks`));
-  }
-  return out;
-}
-
-function todoScreen() {
-  const input = el('input', { type: 'text', id: 'newtodo', placeholder: 'Add a todo', 'aria-label': 'New todo', maxlength: '500', autocomplete: 'off' });
-  const form = el('form', {
-    class: 'addrow',
-    onsubmit: e => { e.preventDefault(); const text = input.value.trim(); if (text) { input.value = ''; addTodo(text); } },
-  }, input, el('button', { type: 'submit', class: 'primary' }, 'Add'));
-  const out = [el('div', { class: 'addbox' }, form,
-    pills(Object.entries(LISTS), target, v => { target = v; }),
-    el('div', { class: 'meta' }, `Goes to ${LISTS[target]} the next time Compass is open.`))];
-  for (const [key, label] of Object.entries(LISTS)) {
-    const items = snapshot?.lists[key] || [];
-    const waiting = outbox.filter(q => q.list === key);
-    const rows = [];
-    for (const it of items) {
-      rows.push(el('div', { class: 'row' }, it.t), ...it.s.map(s => el('div', { class: 'row sub' }, s)));
-    }
-    for (const q of waiting) {
-      rows.push(el('div', { class: 'row' }, q.text, el('div', { class: 'waiting' }, q.sent ? 'waiting for PC' : 'not sent yet')));
-    }
-    out.push(el('h2', {}, label), el('div', { class: 'card' },
-      ...(rows.length ? rows : [el('div', { class: 'row empty' }, 'Nothing here.')])));
-  }
-  return out;
 }
 
 function setupScreen() {
@@ -303,37 +472,44 @@ function status() {
   node.className = lastError ? 'bad' : '';
   if (lastError) { node.textContent = lastError; return; }
   if (!snapshot) { node.textContent = settings() ? 'Loading…' : ''; return; }
-  const at = new Date(snapshot.generatedAt);
+  const at = new Date(pcSeen || snapshot.generatedAt);
   const sameDay = at.toDateString() === new Date().toDateString();
-  node.textContent = 'Updated from PC ' + at.toLocaleString([], sameDay
+  node.textContent = 'PC last synced ' + at.toLocaleString([], sameDay
     ? { hour: 'numeric', minute: '2-digit' }
     : { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
+const SCREENS = {
+  tasks: [tasksScreen, 'Tasks'], todo: [todoScreen, 'To Do'], log: [logScreen, 'Writing Log'],
+  papers: [papersScreen, 'Papers'], weather: [weatherScreen, 'Weather'], setup: [setupScreen, 'Compass'],
+};
+
 function render() {
   const view = document.getElementById('view');
   const setup = !settings();
-  const page = setup ? 'setup' : (location.hash.slice(1) || 'tasks');
-  // Keep what is being typed if a refresh lands mid-sentence.
-  const typing = document.activeElement?.id;
+  const page = setup ? 'setup' : (SCREENS[location.hash.slice(1)] ? location.hash.slice(1) : 'tasks');
+  // Don't rebuild the screen under someone's fingers while a field has focus.
+  const active = document.activeElement;
+  const typing = active?.tagName === 'INPUT' && active.type !== 'checkbox' ? active.id : '';
   if (setup && typing) return;
+  if (active?.type === 'date') return;
   const draft = document.getElementById('newtodo')?.value || '';
   const scroll = view.scrollTop;
-  const screens = { tasks: tasksScreen, todo: todoScreen, weather: weatherScreen, setup: setupScreen };
-  view.replaceChildren(...(screens[page] || tasksScreen)().filter(Boolean));
+  view.replaceChildren(...SCREENS[page][0]().filter(Boolean));
   view.scrollTop = scroll;
   const box = document.getElementById('newtodo');
-  if (box) { box.value = draft; if (typing === 'newtodo') box.focus(); }
-  document.getElementById('title').textContent = { todo: 'To Do', weather: 'Weather', setup: 'Compass' }[page] || 'Tasks';
+  if (box) box.value = draft;
+  if (typing) document.getElementById(typing)?.focus();
+  document.getElementById('title').textContent = SCREENS[page][1];
   for (const a of document.querySelectorAll('#nav a')) {
-    a.toggleAttribute('aria-current', false);
+    a.removeAttribute('aria-current');
     if (a.getAttribute('href') === `#${page === 'weather' ? 'tasks' : page}`) a.setAttribute('aria-current', 'page');
   }
   status();
 }
 
 document.getElementById('refresh').onclick = () => { if (weather) weather.at = 0; loadWeather(); sync(); };
-addEventListener('hashchange', () => { document.getElementById('view').scrollTop = 0; render(); });
+addEventListener('hashchange', () => { openRow = null; document.getElementById('view').scrollTop = 0; render(); });
 addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadWeather(); sync(); } });
 setInterval(() => { if (!document.hidden) sync(); }, 60 * 1000);
