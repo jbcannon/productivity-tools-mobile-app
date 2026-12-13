@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://api.github.com https://api.open-meteo.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f5f6f8">
+<title>Compass</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <img src="icon-192.png" alt="" width="32" height="32">
+  <h1 id="title">Compass</h1>
+  <button type="button" id="refresh" class="link">Refresh</button>
+</header>
+<div id="status" role="status"></div>
+<main id="view"></main>
+<nav id="nav">
+  <a href="#tasks">Tasks</a>
+  <a href="#todo">To Do</a>
+</nav>
+<script src="app.js"></script>
+</body>
+</html>

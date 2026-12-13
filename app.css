@@ -1,0 +1,60 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; height: 100dvh; background: #f5f6f8; color: #1c2430; font-family: system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 8px; padding: 12px 16px 4px; }
+h1 { margin: 0; font-size: 24px; flex: 1; }
+h2 { margin: 16px 4px 8px; font-size: 13px; }
+h2.overdue { color: #a3341f; }
+a { color: #1f5f99; }
+button, input { font-family: inherit; }
+button { cursor: pointer; min-height: 44px; border: 1px solid #c9d3e0; border-radius: 10px; background: #fff; color: #1c2430; font-size: 14px; }
+button.primary { background: #1f5f99; border-color: #1f5f99; color: #fff; font-weight: 600; font-size: 15px; padding: 0 18px; }
+button.link { border: 0; background: none; color: #1f5f99; }
+input { width: 100%; min-width: 0; height: 44px; padding: 0 12px; font-size: 16px; border: 1px solid #c9d3e0; border-radius: 10px; }
+#status { padding: 0 16px 6px; font-size: 12px; color: #586273; }
+#status.bad { color: #8c1d0c; font-weight: 600; }
+main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 16px; }
+nav { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: #fff; border-top: 1px solid #dde2ea; }
+nav a { height: 60px; display: flex; align-items: center; justify-content: center; text-decoration: none; color: #586273; font-size: 15px; }
+nav a[aria-current="page"] { color: #1f5f99; font-weight: 700; box-shadow: inset 0 3px 0 #1f5f99; }
+.card { background: #fff; border-radius: 12px; padding: 4px 14px; }
+.row { padding: 9px 0; border-bottom: 1px solid #eef0f3; font-size: 15px; line-height: 20px; overflow-wrap: anywhere; }
+.row:last-child { border-bottom: 0; }
+.row.sub { padding-left: 18px; }
+.meta { font-size: 12px; line-height: 18px; color: #586273; }
+.waiting { font-size: 12px; color: #8a4b00; }
+.empty { color: #586273; font-size: 14px; }
+.pills { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin: 8px 0; }
+.pills button { border-radius: 22px; font-weight: 600; }
+.pills button[aria-pressed="true"] { background: #1f5f99; border-color: #1f5f99; color: #fff; }
+.addbox { background: #fff; border-radius: 12px; padding: 12px; }
+.addrow { display: flex; gap: 8px; }
+.more { width: 100%; margin-top: 8px; }
+
+/* weather */
+.hot-d { background: #fbd9d3; }
+.hot { background: #fdeec2; }
+.cold { background: #d5e6fb; }
+.strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; padding: 8px 4px; margin-bottom: 4px; background: #fff; border-radius: 12px; text-decoration: none; color: #1c2430; text-align: center; }
+.strip > span { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0; border-radius: 8px; }
+.strip b { font-size: 12px; }
+.strip strong { font-size: 15px; }
+.strip svg { width: 100%; max-width: 44px; height: auto; }
+.day { display: grid; grid-template-columns: 46px minmax(0, 1fr) 100px; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 12px; background: #fff; margin-bottom: 6px; }
+.day.hot-d { background: #fbd9d3; }
+.day.hot { background: #fdeec2; }
+.day.cold { background: #d5e6fb; }
+.day b { font-size: 15px; }
+.day .temps { font-size: 18px; font-weight: 700; }
+.day .feel { font-size: 13px; line-height: 18px; color: #46505f; }
+.day.hot-d .feel { color: #8c1d0c; font-weight: 700; }
+.day.hot .feel { color: #6b4a00; font-weight: 700; }
+.day.cold .feel { color: #10437a; font-weight: 700; }
+.day .wind { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: #46505f; }
+.day .wind svg { flex: none; width: 46px; height: 46px; }
+.arrow path { fill: #1c2430; stroke: #1c2430; stroke-width: 2; stroke-linejoin: round; }
+.arrow text { fill: #fff; font-size: 14px; font-weight: 700; }
+.hint { font-size: 12px; line-height: 17px; color: #46505f; padding: 6px 4px; }
+.setup p { font-size: 14px; line-height: 20px; }
+.setup label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+.setup button { width: 100%; margin-top: 14px; }
