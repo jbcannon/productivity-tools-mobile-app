@@ -2,7 +2,6 @@
 // GitHub repo and drops requests into that repo's inbox for the PC to apply.
 'use strict';
 
-const LISTS = { daily: 'Daily', focal: 'Focal', incubator: 'Incubator' };
 const LAT = 31.32, LON = -84.33;          // Newton, GA
 const HOT = 100, DANGER = 103, COLD = 32; // degrees F
 const HOLD_MS = 6000;                     // how long a check-off can be undone before it is sent
@@ -16,7 +15,8 @@ let weather = store.get('weather', null);
 let outbox = store.get('outbox', []);     // requests made here, kept until the PC confirms them
 let filter = store.get('filter', 'All');
 let paperView = 'new';
-let target = 'daily';
+let adding = null;                        // which + button has its form open
+const draft = { type: '', text: '', date: '' };   // type '' is a Daily to-do
 let showLater = false;
 let openRow = null;                       // the task or paper currently expanded
 let pcSeen = null;
@@ -253,11 +253,11 @@ function pills(options, current, choose, extra = '') {
     el('button', { type: 'button', 'aria-pressed': String(value === current), onclick: () => { choose(value); render(); } }, label)));
 }
 
-// One checkable line of a To Do list.
-function todoRow(list, text, parent = '', sub = false) {
-  const q = pending('complete_todo', { list, text, parent });
-  return el('div', { class: `row line ${sub ? 'sub' : ''}` },
-    checkbox(q, text, () => send('complete_todo', { list, text, parent }, text, true)),
+// One checkable Daily to-do.
+function todoRow(list, text) {
+  const q = pending('complete_todo', { list, text, parent: '' });
+  return el('div', { class: 'row line' },
+    checkbox(q, text, () => send('complete_todo', { list, text, parent: '' }, text, true)),
     el('div', { class: `body ${q ? 'struck' : ''}` }, text),
     q ? progress(q) : null);
 }
@@ -265,6 +265,58 @@ const waitingAdds = list => outbox.filter(q => q.type === 'add_todo' && q.list =
   .map(q => el('div', { class: 'row line' }, el('div', { class: 'body' }, q.text), progress(q)));
 
 const empty = text => el('div', { class: 'row empty' }, text);
+
+// ---------------------------------------------------------------- adding
+const nextMonday = () => daysFromToday((8 - today().getDay()) % 7 || 7);   // as the PC defaults it
+
+function openAdd(where) {
+  adding = adding === where ? null : where;
+  if (adding) {
+    const last = store.get('lastProject', 'ADMIN');
+    draft.type = where === 'daily' ? '' : (snapshot.projects || []).some(p => p.c === last) ? last : 'ADMIN';
+    draft.date = isoDate(nextMonday());
+  }
+  render();
+  document.getElementById('add-text')?.focus();
+}
+
+const heading = (label, where) => el('div', { class: 'head' }, el('h2', {}, label),
+  el('button', { type: 'button', class: 'plus', 'aria-label': `Add to ${label}`, 'aria-expanded': String(adding === where), onclick: () => openAdd(where) }, '+'));
+
+function closeAdd() { adding = null; draft.text = ''; }
+
+function addForm() {
+  const projects = snapshot.projects || [];
+  const option = (value, label) => el('option', { value, selected: value === draft.type }, label);
+  const group = (label, personal) => el('optgroup', { label },
+    ...projects.filter(p => p.p === personal).map(p => option(p.c, `${p.i} ${p.c}`.trim())));
+  const type = el('select', { id: 'add-type', 'aria-label': 'Type of task', onchange: e => { draft.type = e.target.value; e.target.blur(); render(); } },
+    option('', 'Daily to-do'), group('Work', false), group('Personal', true));
+  const text = el('input', { type: 'text', id: 'add-text', value: draft.text, placeholder: 'What needs doing?', 'aria-label': 'Task', maxlength: '300', autocomplete: 'off',
+    oninput: e => { draft.text = e.target.value; } });
+
+  const days = [[isoDate(today()), 'Today'], [isoDate(daysFromToday(1)), 'Tomorrow']];
+  if (isoDate(nextMonday()) !== days[1][0]) days.push([isoDate(nextMonday()), 'Next Mon']);
+  const due = draft.type ? [
+    pills(days, draft.date, v => { draft.date = v; }),
+    el('input', { type: 'date', id: 'add-date', value: draft.date, 'aria-label': 'Due date', onchange: e => { draft.date = e.target.value; e.target.blur(); render(); } }),
+  ] : [];
+
+  const submit = e => {
+    e.preventDefault();
+    const name = draft.text.trim().replace(/\s+/g, ' ');
+    if (!name) { text.focus(); return; }
+    if (draft.type && !draft.date) return;
+    closeAdd();
+    if (!draft.type) { send('add_todo', { list: 'daily', text: name }, name); return; }
+    store.set('lastProject', draft.type);
+    send('add_task', { c: draft.type, n: name.replaceAll('"', "'"), d: draft.date }, name);
+  };
+  return el('form', { class: 'box stack', onsubmit: submit }, type, text, ...due,
+    el('div', { class: 'two' },
+      el('button', { type: 'button', onclick: () => { closeAdd(); render(); } }, 'Cancel'),
+      el('button', { type: 'submit', class: 'primary' }, 'Add')));
+}
 
 // ---------------------------------------------------------------- screens
 function taskRow(t) {
@@ -293,11 +345,13 @@ function taskRow(t) {
 function tasksScreen() {
   const out = [weatherStrip()];
   if (!snapshot) return out;
-  const daily = snapshot.lists.daily || [];
-  if (daily.length || pending('add_todo', { list: 'daily' })) {
-    out.push(el('h2', {}, 'Daily to-do'), el('div', { class: 'card' },
-      ...daily.map(it => todoRow('daily', it.t)), ...waitingAdds('daily')));
-  }
+  const daily = [...(snapshot.lists.daily || []).map(it => todoRow('daily', it.t)), ...waitingAdds('daily')];
+  out.push(heading('Daily to-do', 'daily'), adding === 'daily' ? addForm() : null,
+    el('div', { class: 'card' }, ...(daily.length ? daily : [empty('Nothing here. Tap + to add.')])));
+  out.push(heading('Timeline tasks', 'task'), adding === 'task' ? addForm() : null);
+  const waiting = outbox.filter(q => q.type === 'add_task').map(q => el('div', { class: 'row line' },
+    el('div', { class: 'body' }, el('div', {}, q.n), el('div', { class: 'meta' }, `${q.c} · ${nice(q.d)}`)), progress(q)));
+  if (waiting.length) out.push(el('div', { class: 'card' }, ...waiting));
   out.push(pills([['All', 'All'], ['Work', 'Work'], ['Personal', 'Personal']], filter,
     v => { filter = v; store.set('filter', v); }));
   const tasks = snapshot.tasks.filter(t => filter === 'All' || (filter === 'Personal') === t.p);
@@ -314,25 +368,6 @@ function tasksScreen() {
   if (!showLater && later.length) {
     out.push(el('button', { type: 'button', class: 'more', onclick: () => { showLater = true; render(); } },
       `Show ${later.length} later tasks`));
-  }
-  return out;
-}
-
-function todoScreen() {
-  const input = el('input', { type: 'text', id: 'newtodo', placeholder: 'Add a todo', 'aria-label': 'New todo', maxlength: '500', autocomplete: 'off' });
-  const addForm = el('form', {
-    class: 'addrow',
-    onsubmit: e => { e.preventDefault(); const text = input.value.trim().replace(/\s+/g, ' '); if (text) { input.value = ''; send('add_todo', { list: target, text }, text); } },
-  }, input, el('button', { type: 'submit', class: 'primary' }, 'Add'));
-  const out = [el('div', { class: 'box' }, addForm, pills(Object.entries(LISTS), target, v => { target = v; }))];
-  for (const [key, label] of Object.entries(LISTS)) {
-    const rows = [];
-    for (const it of snapshot?.lists[key] || []) {
-      if (it.s.length) rows.push(el('div', { class: 'row project' }, it.t), ...it.s.map(s => todoRow(key, s, it.t, true)));
-      else rows.push(todoRow(key, it.t));
-    }
-    rows.push(...waitingAdds(key));
-    out.push(el('h2', {}, label), el('div', { class: 'card' }, ...(rows.length ? rows : [empty('Nothing here.')])));
   }
   return out;
 }
@@ -480,7 +515,7 @@ function status() {
 }
 
 const SCREENS = {
-  tasks: [tasksScreen, 'Tasks'], todo: [todoScreen, 'To Do'], log: [logScreen, 'Writing Log'],
+  tasks: [tasksScreen, 'Tasks'], log: [logScreen, 'Writing Log'],
   papers: [papersScreen, 'Papers'], weather: [weatherScreen, 'Weather'], setup: [setupScreen, 'Compass'],
 };
 
@@ -492,14 +527,15 @@ function render() {
   const active = document.activeElement;
   const typing = active?.tagName === 'INPUT' && active.type !== 'checkbox' ? active.id : '';
   if (setup && typing) return;
-  if (active?.type === 'date') return;
-  const draft = document.getElementById('newtodo')?.value || '';
+  if (active?.type === 'date' || active?.tagName === 'SELECT') return;
   const scroll = view.scrollTop;
   view.replaceChildren(...SCREENS[page][0]().filter(Boolean));
   view.scrollTop = scroll;
-  const box = document.getElementById('newtodo');
-  if (box) box.value = draft;
-  if (typing) document.getElementById(typing)?.focus();
+  if (typing) {
+    const field = document.getElementById(typing);
+    field?.focus();
+    if (field?.type === 'text') field.setSelectionRange(field.value.length, field.value.length);
+  }
   document.getElementById('title').textContent = SCREENS[page][1];
   for (const a of document.querySelectorAll('#nav a')) {
     a.removeAttribute('aria-current');
