@@ -454,12 +454,23 @@ function queueRow(p) {
         : !q ? el('button', { type: 'button', onclick: () => { openRow = null; send('read_paper', { key: p.k }, p.t, true); } }, 'Mark as read') : null) : null);
 }
 
+// Asks the PC to run the same search as Discover's "Refresh now".
+function paperFinder(data) {
+  const q = pending('refresh_papers');
+  if (q) return el('div', { class: 'box line' }, el('div', { class: 'body' }, 'Asking the PC for new papers'), progress(q));
+  if (data.finding) return el('p', { class: 'hint' }, 'The PC is looking for new papers. This takes a few minutes.');
+  return el('div', { class: 'stack' },
+    el('button', { type: 'button', class: 'primary', onclick: () => send('refresh_papers', {}, 'Get new papers') }, 'Get new papers'),
+    data.checked ? el('p', { class: 'hint' }, `Last checked ${nice(data.checked)}`) : null);
+}
+
 function papersScreen() {
   const data = snapshot?.papers;
   if (!data) return [el('p', { class: 'empty' }, 'Waiting for the PC to send your papers.')];
   const count = data.queue.reduce((n, g) => n + g.items.length, 0);
   const out = [pills([['new', `Suggestions (${data.suggestions.length})`], ['queue', `My queue (${count})`]], paperView, v => { paperView = v; })];
   if (paperView === 'new') {
+    out.push(paperFinder(data));
     out.push(...(data.suggestions.length ? data.suggestions.map(suggestionCard) : [el('p', { class: 'empty' }, 'No suggestions right now.')]));
   } else {
     for (const g of data.queue) out.push(el('h2', {}, g.name), el('div', { class: 'card' }, ...g.items.map(queueRow)));
