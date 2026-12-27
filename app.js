@@ -478,6 +478,54 @@ function papersScreen() {
   return out;
 }
 
+// Just enough markdown for a recipe. Text goes in as text, never as HTML.
+function inline(text) {
+  return text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/).filter(Boolean).map(part =>
+    part.startsWith('**') && part.length > 4 ? el('b', {}, part.slice(2, -2))
+      : part.startsWith('*') && part.length > 2 && part.endsWith('*') ? el('i', {}, part.slice(1, -1)) : part);
+}
+function markdown(md) {
+  const out = [];
+  let list = null;
+  for (const raw of md.split(/\r?\n/)) {
+    const line = raw.trim();
+    const item = line.match(/^(?:([-*])|\d+\.)\s+(.*)$/);
+    if (item) {
+      const tag = item[1] ? 'ul' : 'ol';
+      if (list?.tagName.toLowerCase() !== tag) { list = el(tag); out.push(list); }
+      list.append(el('li', {}, ...inline(item[2])));
+      continue;
+    }
+    list = null;
+    if (!line) continue;
+    const head = line.match(/^(#{1,6})\s+(.*)$/);
+    out.push(head ? el(out.length ? 'h3' : 'h2', {}, ...inline(head[2])) : el('p', {}, ...inline(line)));
+  }
+  return out;
+}
+
+function recipeScreen() {
+  const all = snapshot?.recipes;
+  if (!all) return [el('p', { class: 'empty' }, 'Waiting for the PC to send your recipe.')];
+  // Once deleted here, show next week's at once, even before the PC catches up.
+  const q = all[0] && pending('delete_recipe', { file: all[0].f });
+  const shown = q ? all[1] : all[0];
+  const out = [];
+  if (q) out.push(el('div', { class: 'box line' }, el('div', { class: 'body' }, `Deleting ${all[0].t}`), progress(q)));
+  if (!shown) {
+    out.push(el('p', { class: 'empty' }, 'No recipe planned yet.'));
+    return out;
+  }
+  out.push(el('article', { class: 'box recipe' }, ...markdown(shown.md)));
+  if (!q) {
+    out.push(el('p', { class: 'hint' }, all[1] ? `Next: ${all[1].t}` : 'Nothing planned after this one.'),
+      el('button', { type: 'button', class: 'more', onclick: () => {
+        if (confirm(`Are you sure? Delete "${shown.t}" and load the next one?`)) send('delete_recipe', { file: shown.f }, shown.t);
+      } }, 'Delete and load next'));
+  }
+  return out;
+}
+
 function weatherScreen() {
   const days = forecast();
   if (!days.length) return [el('p', { class: 'empty' }, 'No forecast yet. Check your connection.')];
@@ -527,7 +575,7 @@ function status() {
 
 const SCREENS = {
   tasks: [tasksScreen, 'Tasks'], log: [logScreen, 'Writing Log'],
-  papers: [papersScreen, 'Papers'], weather: [weatherScreen, 'Weather'], setup: [setupScreen, 'Compass'],
+  papers: [papersScreen, 'Papers'], recipe: [recipeScreen, 'Recipe'], weather: [weatherScreen, 'Weather'], setup: [setupScreen, 'Compass'],
 };
 
 function render() {
