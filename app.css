@@ -97,3 +97,4 @@ button.plain span { display: block; }
 .recipe h3 { font-size: 16px; margin: 18px 0 6px; }
 .recipe ul, .recipe ol { padding-left: 22px; margin: 6px 0; }
 .recipe li { margin-bottom: 8px; }
+textarea { width: 100%; padding: 10px 12px; font: inherit; font-size: 16px; border: 1px solid #c9d3e0; border-radius: 10px; background: #fff; color: #1c2430; }

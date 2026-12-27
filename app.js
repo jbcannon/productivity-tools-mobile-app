@@ -504,6 +504,27 @@ function markdown(md) {
   return out;
 }
 
+// Adjustments made while cooking. Unsent text is kept on the phone until added.
+function recipeNotes(r) {
+  const key = `note|${r.f}`;
+  const waiting = outbox.filter(q => q.type === 'recipe_note' && q.file === r.f);
+  const rows = [...(r.notes || []).map(n => el('div', { class: 'row' }, n)),
+    ...waiting.map(q => el('div', { class: 'row line' }, el('div', { class: 'body' }, q.text), progress(q)))];
+  const box = el('textarea', { id: 'recipe-note', rows: '3', maxlength: '500', 'aria-label': 'New note',
+    placeholder: 'Adjustment or note', oninput: e => store.set(key, e.target.value) });
+  box.value = store.get(key, '');
+  return el('div', { class: 'stack' },
+    rows.length ? el('div', { class: 'card' }, ...rows) : null, box,
+    el('button', { type: 'button', class: 'primary', onclick: () => {
+      const text = box.value.trim().replace(/\s+/g, ' ');
+      if (!text) { box.focus(); return; }
+      store.set(key, '');
+      box.value = '';
+      box.blur();
+      send('recipe_note', { file: r.f, text }, text);
+    } }, 'Add note'));
+}
+
 function recipeScreen() {
   const all = snapshot?.recipes;
   if (!all) return [el('p', { class: 'empty' }, 'Waiting for the PC to send your recipe.')];
@@ -517,6 +538,7 @@ function recipeScreen() {
     return out;
   }
   out.push(el('article', { class: 'box recipe' }, ...markdown(shown.md)));
+  out.push(el('h2', {}, 'My notes'), recipeNotes(shown));
   if (!q) {
     out.push(el('p', { class: 'hint' }, all[1] ? `Next: ${all[1].t}` : 'Nothing planned after this one.'),
       el('button', { type: 'button', class: 'more', onclick: () => {
@@ -584,7 +606,7 @@ function render() {
   const page = setup ? 'setup' : (SCREENS[location.hash.slice(1)] ? location.hash.slice(1) : 'tasks');
   // Don't rebuild the screen under someone's fingers while a field has focus.
   const active = document.activeElement;
-  const typing = active?.tagName === 'INPUT' && active.type !== 'checkbox' ? active.id : '';
+  const typing = (active?.tagName === 'INPUT' && active.type !== 'checkbox') || active?.tagName === 'TEXTAREA' ? active.id : '';
   if (setup && typing) return;
   if (active?.type === 'date' || active?.tagName === 'SELECT') return;
   const scroll = view.scrollTop;
@@ -593,7 +615,7 @@ function render() {
   if (typing) {
     const field = document.getElementById(typing);
     field?.focus();
-    if (field?.type === 'text') field.setSelectionRange(field.value.length, field.value.length);
+    if (field?.type === 'text' || field?.type === 'textarea') field.setSelectionRange(field.value.length, field.value.length);
   }
   document.getElementById('title').textContent = SCREENS[page][1];
   for (const a of document.querySelectorAll('#nav a')) {
